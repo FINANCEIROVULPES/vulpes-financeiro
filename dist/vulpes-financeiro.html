@@ -2224,7 +2224,7 @@ tr.row-on td { background: var(--accent-soft); }
       '<div class="total-band card"><div><div class="eyebrow light">Faturamento total do mês · mensalidades + jobs</div><div class="tb-value">' + U.money(totalReceived) + '<span> recebidos</span></div></div>' +
       '<div class="tb-split"><div><span>Mensalidades</span><b>' + U.money(s.received) + '</b></div><div><span>Jobs</span><b>' + U.money(jm.received) + '</b></div><div><span>Previsto no mês</span><b>' + U.money(totalExpected) + '</b></div></div></div>' +
       '<div class="total-band card saldo-band"><div><div class="eyebrow light">Saldo do mês · recebido − despesas pagas</div><div class="tb-value' + sign(saldo) + '">' + U.money(saldo) + '</div></div>' +
-      '<div class="tb-split"><div><span>Entrou (recebido)</span><b>' + U.money(totalReceived) + '</b></div><div><span>Saiu (despesas pagas)</span><b>' + U.money(xs.paidCash) + '</b></div><div><span>Resultado previsto</span><b class="' + sign(projecao).trim() + '">' + U.money(projecao) + '</b></div></div></div>' +
+      '<div class="tb-split"><div><span>Entrou (recebido)</span><b>' + U.money(totalReceived) + '</b></div><div><span>Saiu (despesas pagas)</span><b>' + U.money(xs.paidCash) + '</b></div><div><span>Lucro mensal</span><b class="' + sign(projecao).trim() + '">' + U.money(projecao) + '</b></div></div></div>' +
       '<div class="section-label"><span>Mensalidades recorrentes</span></div>' +
       '<div class="kpis">' +
       kpi('dark', 'trend', 'Receita prevista', U.money(s.expected), s.list.length + ' mensalidades no mês') +
@@ -2247,7 +2247,7 @@ tr.row-on td { background: var(--accent-soft); }
       kpi('dark', 'receipt', 'Despesas previstas', U.money(xs.expected), xs.list.length + ' lançamentos no mês') +
       kpi('ok', 'check', 'Despesas pagas', U.money(xs.paid), xs.paidCount + ' de ' + xs.list.length + ' contas pagas') +
       kpi(xs.lateCount ? 'bad' : 'warn', xs.lateCount ? 'alert' : 'clock', 'Despesas pendentes', U.money(xs.pending + xs.late), xs.lateCount ? xs.lateCount + ' em atraso (' + U.money(xs.late) + ')' : (xs.soonCount ? xs.soonCount + ' vencem nos próximos dias' : 'nada atrasado')) +
-      kpi(projecao < 0 ? 'neg' : 'pos', 'trend', 'Resultado previsto', U.money(projecao), U.money(totalExpected) + ' a receber − ' + U.money(xs.expected) + ' em despesas') +
+      kpi(projecao < 0 ? 'neg' : 'pos', 'trend', 'Lucro mensal', U.money(projecao), U.money(totalExpected) + ' a receber − ' + U.money(xs.expected) + ' em despesas') +
       '</div>' +
 
       '<div class="grid-2">' +
