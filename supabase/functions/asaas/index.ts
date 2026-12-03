@@ -265,6 +265,20 @@ Deno.serve(async (req) => {
       });
       return json({ ok: true, assinatura: { id: s.id, cliente: s.customer, valor: s.value, proximoVencimento: s.nextDueDate, forma: s.billingType, status: s.status, referencia: s.externalReference } });
     }
+    if (acao === "ajustar_cobranca") {
+      // Muda valor e/ou descrição de UMA cobrança pendente (ex.: mensalidade + job do mês).
+      // A assinatura não muda: os meses seguintes continuam com o valor normal.
+      const id = String(dados.cobranca ?? "");
+      if (!/^pay_[A-Za-z0-9]+$/.test(id)) return json({ erro: "id de cobrança inválido" }, 400);
+      const atual = await asaasGet("/payments/" + id);
+      if (atual.status !== "PENDING") return json({ erro: "só cobranças pendentes podem mudar (status: " + atual.status + ")" }, 409);
+      const valor = dados.valor !== undefined ? Number(dados.valor) : atual.value;
+      if (!(valor > 0 && valor < 100000)) return json({ erro: "valor inválido" }, 400);
+      const texto = dados.descricao !== undefined ? String(dados.descricao).trim() : atual.description;
+      if (texto && texto.length > 500) return json({ erro: "descrição longa demais (máx. 500)" }, 400);
+      const p = await asaasPost("/payments/" + id, { billingType: atual.billingType, dueDate: atual.dueDate, value: valor, description: texto });
+      return json({ ok: true, antes: { valor: atual.value, descricao: atual.description }, cobranca: { id: p.id, valor: p.value, vencimento: p.dueDate, descricao: p.description, status: p.status, linkFatura: p.invoiceUrl } });
+    }
     if (acao === "ajustar_vencimentos") {
       // Verificação diária: cobranças PENDENTES dos próximos dias que caem em sábado, domingo ou feriado
       // (ou fora da regra do cliente, como o 5º dia útil) passam para a data certa.
@@ -309,7 +323,7 @@ Deno.serve(async (req) => {
       if (!simular) await sb.from("integracao_config").upsert({ chave: "asaas_ultimo_ajuste", valor: JSON.stringify(log) });
       return json({ ok: true, ...log });
     }
-    return json({ erro: "ação desconhecida", acoes: ["listar_clientes", "listar_assinaturas", "listar_cobrancas", "ver_personalizacao", "listar_notificacoes", "configurar_notificacoes", "valor_assinatura", "vencimento_assinatura", "vencimento_cobranca", "descricao_assinatura", "atualizar_cliente", "notificacoes_cliente", "criar_assinatura", "ajustar_vencimentos"] }, 400);
+    return json({ erro: "ação desconhecida", acoes: ["listar_clientes", "listar_assinaturas", "listar_cobrancas", "ver_personalizacao", "listar_notificacoes", "configurar_notificacoes", "valor_assinatura", "vencimento_assinatura", "vencimento_cobranca", "descricao_assinatura", "atualizar_cliente", "notificacoes_cliente", "criar_assinatura", "ajustar_vencimentos", "ajustar_cobranca"] }, 400);
   } catch (e) {
     return json({ erro: String((e as Error).message ?? e) }, 502);
   }
