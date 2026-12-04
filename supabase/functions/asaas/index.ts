@@ -4,7 +4,7 @@
 //   tabela que ninguém lê pela API (RLS sem regras); só esta função, com a service role.
 // - Lê clientes e assinaturas; atualiza contato e notificações de clientes; cria assinaturas mensais.
 // - Ajusta datas de cobranças pendentes para dia útil (verificação diária).
-// - Nunca saca, transfere nem apaga nada.
+// - Nunca saca nem transfere. Só remove uma cobrança pendente ao gerar outra igual no lugar (recriar_cobranca).
 import { createClient } from "jsr:@supabase/supabase-js@2";
 
 const ASAAS = "https://api.asaas.com/v3";
@@ -147,7 +147,7 @@ Deno.serve(async (req) => {
     }
     if (acao === "listar_cobrancas") {
       const sub = String(dados.assinatura ?? "");
-      if (!/^sub_[A-Za-z0-9]+$/.test(sub)) return json({ erro: "id de assinatura inválido" }, 400);
+      if (!/^sub_[A-Za-z0-9_]+$/.test(sub)) return json({ erro: "id de assinatura inválido" }, 400);
       const cobr = await listarTodos("/payments?subscription=" + sub);
       return json({
         total: cobr.length,
@@ -156,6 +156,12 @@ Deno.serve(async (req) => {
           linkFatura: p.invoiceUrl, linkBoleto: p.bankSlipUrl, referencia: p.externalReference,
         })),
       });
+    }
+    if (acao === "ver_cobranca") {
+      const id = String(dados.cobranca ?? "");
+      if (!/^pay_[A-Za-z0-9_]+$/.test(id)) return json({ erro: "id de cobrança inválido" }, 400);
+      const p = await asaasGet("/payments/" + id);
+      return json({ ok: true, cobranca: { id: p.id, cliente: p.customer, assinatura: p.subscription ?? null, valor: p.value, vencimento: p.dueDate, status: p.status, forma: p.billingType, descricao: p.description, multa: p.fine, juros: p.interest, desconto: p.discount, referencia: p.externalReference, linkFatura: p.invoiceUrl, linkBoleto: p.bankSlipUrl } });
     }
     if (acao === "ver_personalizacao") {
       const c = await asaasGet("/myAccount/paymentCheckoutConfig/");
@@ -166,7 +172,7 @@ Deno.serve(async (req) => {
     }
     if (acao === "listar_notificacoes") {
       const id = String(dados.cliente ?? "");
-      if (!/^cus_[A-Za-z0-9]+$/.test(id)) return json({ erro: "id de cliente inválido" }, 400);
+      if (!/^cus_[A-Za-z0-9_]+$/.test(id)) return json({ erro: "id de cliente inválido" }, 400);
       const n = await listarTodos("/customers/" + id + "/notifications");
       return json({ total: n.length, notificacoes: n.map((x) => ({
         id: x.id, evento: x.event, dias: x.scheduleOffset, ativa: x.enabled,
@@ -177,19 +183,19 @@ Deno.serve(async (req) => {
     if (acao === "configurar_notificacoes") {
       // Só liga/desliga avisos e canais do cliente e ajusta dias; não envia nada.
       const id = String(dados.cliente ?? "");
-      if (!/^cus_[A-Za-z0-9]+$/.test(id)) return json({ erro: "id de cliente inválido" }, 400);
+      if (!/^cus_[A-Za-z0-9_]+$/.test(id)) return json({ erro: "id de cliente inválido" }, 400);
       const lista = Array.isArray(dados.notificacoes) ? dados.notificacoes : [];
       if (!lista.length) return json({ erro: "lista de notificações vazia" }, 400);
       const permitidos = ["id", "enabled", "emailEnabledForCustomer", "smsEnabledForCustomer", "whatsappEnabledForCustomer", "phoneCallEnabledForCustomer", "scheduleOffset"];
       const limpa = lista.map((x: any) => Object.fromEntries(Object.entries(x).filter(([k]) => permitidos.includes(k))));
-      if (limpa.some((x: any) => !/^not_[A-Za-z0-9]+$/.test(String(x.id ?? "")))) return json({ erro: "id de notificação inválido" }, 400);
+      if (limpa.some((x: any) => !/^not_[A-Za-z0-9_]+$/.test(String(x.id ?? "")))) return json({ erro: "id de notificação inválido" }, 400);
       const r = await asaasPost("/notifications/batch", { customer: id, notifications: limpa });
       return json({ ok: true, atualizadas: (r.notifications ?? []).length });
     }
     if (acao === "valor_assinatura") {
       // Muda o valor mensal da assinatura e das cobranças pendentes dela (as já pagas não mudam).
       const sub = String(dados.assinatura ?? "");
-      if (!/^sub_[A-Za-z0-9]+$/.test(sub)) return json({ erro: "id de assinatura inválido" }, 400);
+      if (!/^sub_[A-Za-z0-9_]+$/.test(sub)) return json({ erro: "id de assinatura inválido" }, 400);
       const valor = Number(dados.valor);
       if (!(valor > 0 && valor < 100000)) return json({ erro: "valor inválido" }, 400);
       const s = await asaasPost("/subscriptions/" + sub, { value: valor, updatePendingPayments: true });
@@ -198,7 +204,7 @@ Deno.serve(async (req) => {
     if (acao === "vencimento_assinatura") {
       // Muda a data do próximo vencimento da assinatura (os meses seguintes seguem esse dia).
       const sub = String(dados.assinatura ?? "");
-      if (!/^sub_[A-Za-z0-9]+$/.test(sub)) return json({ erro: "id de assinatura inválido" }, 400);
+      if (!/^sub_[A-Za-z0-9_]+$/.test(sub)) return json({ erro: "id de assinatura inválido" }, 400);
       if (!/^\d{4}-\d{2}-\d{2}$/.test(String(dados.proximoVencimento ?? ""))) return json({ erro: "data inválida (AAAA-MM-DD)" }, 400);
       const s = await asaasPost("/subscriptions/" + sub, { nextDueDate: dados.proximoVencimento });
       return json({ ok: true, assinatura: { id: s.id, valor: s.value, proximoVencimento: s.nextDueDate } });
@@ -206,7 +212,7 @@ Deno.serve(async (req) => {
     if (acao === "vencimento_cobranca") {
       // Muda a data de uma cobrança ainda pendente; valor e forma ficam iguais.
       const id = String(dados.cobranca ?? "");
-      if (!/^pay_[A-Za-z0-9]+$/.test(id)) return json({ erro: "id de cobrança inválido" }, 400);
+      if (!/^pay_[A-Za-z0-9_]+$/.test(id)) return json({ erro: "id de cobrança inválido" }, 400);
       if (!/^\d{4}-\d{2}-\d{2}$/.test(String(dados.vencimento ?? ""))) return json({ erro: "data inválida (AAAA-MM-DD)" }, 400);
       const atual = await asaasGet("/payments/" + id);
       if (atual.status !== "PENDING") return json({ erro: "só cobranças pendentes podem mudar de data (status: " + atual.status + ")" }, 409);
@@ -216,27 +222,32 @@ Deno.serve(async (req) => {
     if (acao === "descricao_assinatura") {
       // Muda só o texto da assinatura e das cobranças pendentes dela; valor, data e forma ficam iguais.
       const sub = String(dados.assinatura ?? "");
-      if (!/^sub_[A-Za-z0-9]+$/.test(sub)) return json({ erro: "id de assinatura inválido" }, 400);
+      if (!/^sub_[A-Za-z0-9_]+$/.test(sub)) return json({ erro: "id de assinatura inválido" }, 400);
       const texto = String(dados.descricao ?? "").trim();
       if (!texto || texto.length > 500) return json({ erro: "descrição vazia ou longa demais" }, 400);
       const s = await asaasPost("/subscriptions/" + sub, { description: texto, updatePendingPayments: true });
       return json({ ok: true, assinatura: { id: s.id, descricao: s.description, valor: s.value, forma: s.billingType } });
     }
     if (acao === "atualizar_cliente") {
-      // Só nome, celular, e-mail e e-mails adicionais; nada financeiro.
+      // Só nome, CPF/CNPJ, celular, e-mail e e-mails adicionais; nada financeiro.
       const id = String(dados.id ?? "");
-      if (!/^cus_[A-Za-z0-9]+$/.test(id)) return json({ erro: "id de cliente inválido" }, 400);
+      if (!/^cus_[A-Za-z0-9_]+$/.test(id)) return json({ erro: "id de cliente inválido" }, 400);
       const atual = await asaasGet("/customers/" + id);
       const patch: Record<string, string> = { name: dados.nome ?? atual.name };
       if (dados.celular !== undefined) patch.mobilePhone = String(dados.celular).replace(/\D/g, "");
       if (dados.email !== undefined) patch.email = String(dados.email);
       if (dados.emailsAdicionais !== undefined) patch.additionalEmails = String(dados.emailsAdicionais);
+      if (dados.cpfCnpj !== undefined) {
+        const doc = String(dados.cpfCnpj).replace(/\D/g, "");
+        if (doc.length !== 11 && doc.length !== 14) return json({ erro: "CPF/CNPJ inválido" }, 400);
+        patch.cpfCnpj = doc;
+      }
       const c = await asaasPost("/customers/" + id, patch);
-      return json({ ok: true, cliente: { id: c.id, nome: c.name, celular: c.mobilePhone, email: c.email, emailsAdicionais: c.additionalEmails } });
+      return json({ ok: true, cliente: { id: c.id, nome: c.name, cpfCnpj: c.cpfCnpj, celular: c.mobilePhone, email: c.email, emailsAdicionais: c.additionalEmails } });
     }
     if (acao === "notificacoes_cliente") {
       const id = String(dados.id ?? "");
-      if (!/^cus_[A-Za-z0-9]+$/.test(id)) return json({ erro: "id de cliente inválido" }, 400);
+      if (!/^cus_[A-Za-z0-9_]+$/.test(id)) return json({ erro: "id de cliente inválido" }, 400);
       if (typeof dados.desligadas !== "boolean") return json({ erro: "informe desligadas: true ou false" }, 400);
       const atual = await asaasGet("/customers/" + id);
       const c = await asaasPost("/customers/" + id, { name: atual.name, notificationDisabled: dados.desligadas });
@@ -244,7 +255,7 @@ Deno.serve(async (req) => {
     }
     if (acao === "criar_assinatura") {
       const id = String(dados.cliente ?? "");
-      if (!/^cus_[A-Za-z0-9]+$/.test(id)) return json({ erro: "id de cliente inválido" }, 400);
+      if (!/^cus_[A-Za-z0-9_]+$/.test(id)) return json({ erro: "id de cliente inválido" }, 400);
       const valor = Number(dados.valor);
       if (!(valor > 0 && valor < 100000)) return json({ erro: "valor inválido" }, 400);
       if (!/^\d{4}-\d{2}-\d{2}$/.test(String(dados.vencimento ?? ""))) return json({ erro: "vencimento inválido (AAAA-MM-DD)" }, 400);
@@ -269,7 +280,7 @@ Deno.serve(async (req) => {
       // Muda valor e/ou descrição de UMA cobrança pendente (ex.: mensalidade + job do mês).
       // A assinatura não muda: os meses seguintes continuam com o valor normal.
       const id = String(dados.cobranca ?? "");
-      if (!/^pay_[A-Za-z0-9]+$/.test(id)) return json({ erro: "id de cobrança inválido" }, 400);
+      if (!/^pay_[A-Za-z0-9_]+$/.test(id)) return json({ erro: "id de cobrança inválido" }, 400);
       const atual = await asaasGet("/payments/" + id);
       if (atual.status !== "PENDING") return json({ erro: "só cobranças pendentes podem mudar (status: " + atual.status + ")" }, 409);
       const valor = dados.valor !== undefined ? Number(dados.valor) : atual.value;
@@ -278,6 +289,26 @@ Deno.serve(async (req) => {
       if (texto && texto.length > 500) return json({ erro: "descrição longa demais (máx. 500)" }, 400);
       const p = await asaasPost("/payments/" + id, { billingType: atual.billingType, dueDate: atual.dueDate, value: valor, description: texto });
       return json({ ok: true, antes: { valor: atual.value, descricao: atual.description }, cobranca: { id: p.id, valor: p.value, vencimento: p.dueDate, descricao: p.description, status: p.status, linkFatura: p.invoiceUrl } });
+    }
+    if (acao === "recriar_cobranca") {
+      // Gera um boleto novo igual a uma cobrança PENDENTE (mesmo cliente, valor, vencimento, descrição, multa e juros),
+      // com os dados atuais do cliente, e só depois remove a antiga. A antiga pode ser restaurada no Asaas.
+      const id = String(dados.cobranca ?? "");
+      if (!/^pay_[A-Za-z0-9_]+$/.test(id)) return json({ erro: "id de cobrança inválido" }, 400);
+      const a = await asaasGet("/payments/" + id);
+      if (a.status !== "PENDING") return json({ erro: "só cobranças pendentes podem ser geradas de novo (status: " + a.status + ")" }, 409);
+      const payload: Record<string, unknown> = {
+        customer: a.customer, billingType: a.billingType, value: a.value, dueDate: a.dueDate,
+        description: a.description, externalReference: a.externalReference ?? undefined,
+      };
+      if (a.fine?.value) payload.fine = { value: a.fine.value, type: a.fine.type };
+      if (a.interest?.value) payload.interest = { value: a.interest.value };
+      if (a.discount?.value) payload.discount = { value: a.discount.value, dueDateLimitDays: a.discount.dueDateLimitDays, type: a.discount.type };
+      const n = await asaasPost("/payments", payload);
+      const key = Deno.env.get("ASAAS_API_KEY")!;
+      const r = await fetch(ASAAS + "/payments/" + id, { method: "DELETE", headers: { access_token: key, "User-Agent": "VulpesFinanceiro" } });
+      const removida = r.ok;
+      return json({ ok: true, antigaRemovida: removida, antiga: a.id, nova: { id: n.id, valor: n.value, vencimento: n.dueDate, descricao: n.description, status: n.status, linkFatura: n.invoiceUrl, linkBoleto: n.bankSlipUrl } });
     }
     if (acao === "ajustar_vencimentos") {
       // Verificação diária: cobranças PENDENTES dos próximos dias que caem em sábado, domingo ou feriado
@@ -323,7 +354,7 @@ Deno.serve(async (req) => {
       if (!simular) await sb.from("integracao_config").upsert({ chave: "asaas_ultimo_ajuste", valor: JSON.stringify(log) });
       return json({ ok: true, ...log });
     }
-    return json({ erro: "ação desconhecida", acoes: ["listar_clientes", "listar_assinaturas", "listar_cobrancas", "ver_personalizacao", "listar_notificacoes", "configurar_notificacoes", "valor_assinatura", "vencimento_assinatura", "vencimento_cobranca", "descricao_assinatura", "atualizar_cliente", "notificacoes_cliente", "criar_assinatura", "ajustar_vencimentos", "ajustar_cobranca"] }, 400);
+    return json({ erro: "ação desconhecida", acoes: ["listar_clientes", "listar_assinaturas", "listar_cobrancas", "ver_cobranca", "ver_personalizacao", "listar_notificacoes", "configurar_notificacoes", "valor_assinatura", "vencimento_assinatura", "vencimento_cobranca", "descricao_assinatura", "atualizar_cliente", "notificacoes_cliente", "criar_assinatura", "ajustar_cobranca", "recriar_cobranca", "ajustar_vencimentos"] }, 400);
   } catch (e) {
     return json({ erro: String((e as Error).message ?? e) }, 502);
   }
