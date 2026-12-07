@@ -4,6 +4,7 @@
 //   tabela que ninguém lê pela API (RLS sem regras); só esta função, com a service role.
 // - Lê clientes e assinaturas; atualiza contato e notificações de clientes; cria assinaturas mensais.
 // - Ajusta datas de cobranças pendentes para dia útil (verificação diária).
+// - Dá baixa no sistema dos pagamentos recebidos no Asaas (de hora em hora).
 // - Nunca saca nem transfere. Só remove uma cobrança pendente ao gerar outra igual no lugar (recriar_cobranca).
 import { createClient } from "jsr:@supabase/supabase-js@2";
 
@@ -310,6 +311,64 @@ Deno.serve(async (req) => {
       const removida = r.ok;
       return json({ ok: true, antigaRemovida: removida, antiga: a.id, nova: { id: n.id, valor: n.value, vencimento: n.dueDate, descricao: n.description, status: n.status, linkFatura: n.invoiceUrl, linkBoleto: n.bankSlipUrl } });
     }
+    if (acao === "sincronizar_pagamentos") {
+      // De hora em hora: pagamentos recebidos no Asaas viram baixa no Vulpes Financeiro.
+      // Acha a mensalidade pelo cliente (externalReference) e pelo vencimento; dá baixa também nos jobs
+      // marcados como cobrados junto (job.data.cobradoCom = id da mensalidade). Nunca processa o mesmo pagamento duas vezes.
+      const simular = dados.simular === true;
+      const dias = Math.min(Math.max(Number(dados.dias) || 7, 1), 60);
+      const sb = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, { auth: { persistSession: false } });
+      const desde = somaDias(hojeBrasil(), -dias);
+      const pagos: any[] = [];
+      for (const st of ["RECEIVED", "CONFIRMED", "RECEIVED_IN_CASH"]) {
+        pagos.push(...await listarTodos(`/payments?status=${st}&paymentDate[ge]=${desde}`));
+        if (st === "CONFIRMED") pagos.push(...await listarTodos(`/payments?status=${st}&dueDate[ge]=${somaDias(desde, -40)}`));
+      }
+      const vistos = new Set<string>();
+      const { data: charges } = await sb.from("charges").select("id, data");
+      const { data: jobs } = await sb.from("jobs").select("id, data");
+      const forma = (b: string) => (b === "PIX" ? "pix" : b === "BOLETO" ? "boleto" : b === "CREDIT_CARD" ? "cartao" : "outro");
+      const resultado: any[] = [];
+      for (const p of pagos) {
+        if (vistos.has(p.id)) continue;
+        vistos.add(p.id);
+        const ref = String(p.externalReference ?? "");
+        if (!ref.startsWith("c_")) { resultado.push({ cobranca: p.id, valor: p.value, pulada: "sem cliente do sistema (referência vazia)" }); continue; }
+        if ((charges ?? []).some((c) => c.data?.asaasPaymentId === p.id)) continue; // já processado
+        const doCliente = (charges ?? []).filter((c) => c.data?.clientId === ref);
+        const venc = [p.originalDueDate, p.dueDate].filter(Boolean);
+        let ch = doCliente.find((c) => venc.includes(c.data?.dueDate));
+        if (!ch) ch = doCliente.find((c) => c.data?.month === String(p.originalDueDate ?? p.dueDate).slice(0, 7));
+        const item: any = { cobranca: p.id, cliente: ref, valor: p.value };
+        if (!ch) { item.pulada = "mensalidade não encontrada no sistema"; resultado.push(item); continue; }
+        item.mensalidade = ch.id;
+        if (ch.data.status === "pago") { item.pulada = "já estava paga no sistema"; if (!simular) await sb.from("charges").update({ data: { ...ch.data, asaasPaymentId: p.id } }).eq("id", ch.id); resultado.push(item); continue; }
+        const data = String(p.clientPaymentDate ?? p.paymentDate ?? p.confirmedDate ?? hojeBrasil()).slice(0, 10);
+        const jobsJuntos = (jobs ?? []).filter((j) => j.data?.cobradoCom === ch!.id);
+        const somaJobs = jobsJuntos.reduce((a, j) => a + (j.data.installments ?? []).filter((i: any) => i.status !== "pago").reduce((b: number, i: any) => b + (Number(i.amount) || 0), 0), 0);
+        const valorMensalidade = Math.round((Number(p.value) - somaJobs) * 100) / 100;
+        item.data = data; item.mensalidadeValor = valorMensalidade; item.jobs = jobsJuntos.map((j) => j.id);
+        if (!simular) {
+          const agora = new Date().toISOString();
+          const nota = [ch.data.notes, "Baixa automática pelo Asaas (" + p.id + ")"].filter(Boolean).join(" · ");
+          await sb.from("charges").update({ data: { ...ch.data, status: "pago", paidAt: data, paidAmount: valorMensalidade, paymentMethod: forma(p.billingType) === "outro" ? ch.data.paymentMethod : forma(p.billingType), asaasPaymentId: p.id, notes: nota, updatedAt: agora } }).eq("id", ch.id);
+          for (const j of jobsJuntos) {
+            const inst = (j.data.installments ?? []).map((i: any) => i.status === "pago" ? i : { ...i, status: "pago", paidAt: data, paidAmount: i.amount, paymentMethod: forma(p.billingType) === "outro" ? i.paymentMethod : forma(p.billingType) });
+            await sb.from("jobs").update({ data: { ...j.data, installments: inst, updatedAt: agora } }).eq("id", j.id);
+          }
+          const nome = ch.data.clientName ?? ref;
+          const meses = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"];
+          const mes = meses[Number(String(ch.data.month).slice(5, 7)) - 1] ?? ch.data.month;
+          const aid = "a_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+          await sb.from("activity").insert({ id: aid, data: { type: "payment", text: "Pagamento recebido de " + nome + " · " + mes + " (confirmado pelo Asaas)", at: agora, clientId: ref, chargeId: ch.id, amount: Number(p.value), date: data } });
+          item.baixa = true;
+        }
+        resultado.push(item);
+      }
+      const log = { em: new Date().toISOString(), desde, simular, conferidos: vistos.size, resultado };
+      if (!simular) await sb.from("integracao_config").upsert({ chave: "asaas_ultima_sincronizacao", valor: JSON.stringify(log) });
+      return json({ ok: true, ...log });
+    }
     if (acao === "ajustar_vencimentos") {
       // Verificação diária: cobranças PENDENTES dos próximos dias que caem em sábado, domingo ou feriado
       // (ou fora da regra do cliente, como o 5º dia útil) passam para a data certa.
@@ -354,7 +413,7 @@ Deno.serve(async (req) => {
       if (!simular) await sb.from("integracao_config").upsert({ chave: "asaas_ultimo_ajuste", valor: JSON.stringify(log) });
       return json({ ok: true, ...log });
     }
-    return json({ erro: "ação desconhecida", acoes: ["listar_clientes", "listar_assinaturas", "listar_cobrancas", "ver_cobranca", "ver_personalizacao", "listar_notificacoes", "configurar_notificacoes", "valor_assinatura", "vencimento_assinatura", "vencimento_cobranca", "descricao_assinatura", "atualizar_cliente", "notificacoes_cliente", "criar_assinatura", "ajustar_cobranca", "recriar_cobranca", "ajustar_vencimentos"] }, 400);
+    return json({ erro: "ação desconhecida", acoes: ["listar_clientes", "listar_assinaturas", "listar_cobrancas", "ver_cobranca", "ver_personalizacao", "listar_notificacoes", "configurar_notificacoes", "valor_assinatura", "vencimento_assinatura", "vencimento_cobranca", "descricao_assinatura", "atualizar_cliente", "notificacoes_cliente", "criar_assinatura", "ajustar_cobranca", "recriar_cobranca", "sincronizar_pagamentos", "ajustar_vencimentos"] }, 400);
   } catch (e) {
     return json({ erro: String((e as Error).message ?? e) }, 502);
   }
